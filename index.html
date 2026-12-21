@@ -265,6 +265,16 @@ $('sync').onclick=async()=>{if(busy)return;if(!db)return toast('Data belum tersa
  const cut=s=>{s=String(s||'Tanpa judul').split('\n')[0].trim();return s.length>140?s.slice(0,137)+'…':s};
  const putPosts=async(k,l)=>{const m={};for(const[id,x]of l)if(id&&x.d)(m[x.d.slice(0,7)]??={})[id]={p:k,...x};for(const ym in m)await merge(`posts/${k}-${ym}`,{items:m[ym]})};
  const fol=(k,n)=>n==null?0:merge('stats/followers',{[k]:{[today()]:num(n)}});
+ const isB=id=>/^[a-f\d]{24}$/.test(id),nm=t=>String(t||'').toLowerCase().replace(/[^a-z0-9]+/g,'').slice(0,28),BFK={instagram:'ig',threads:'th',tiktok:'tt'};
+ /* TikTok, Instagram, dan Threads lewat Buffer: dipakai saat Windsor tidak memuatnya */
+ const bf=async()=>{try{const A=async(t,i)=>{const r=await mcp.callTool('Buffer',t,i);let p=r.payload;if(typeof p==='string')p=JSON.parse(p);return p};
+  const org=DB.stats?.sync?.org||(await A('get_account',{})).organizations?.[0]?.organizationId;if(!org)throw 0;
+  let after,nodes=[];for(let i=0;i<6;i++){const p=await A('list_posts',{organizationId:org,status:['sent'],first:100,includeMetrics:true,...(after?{after}:{})}),L=Array.isArray(p)?p:[p];for(const o of L)for(const e of o.edges||[])nodes.push(e.node);const pi=L.find(o=>o.pageInfo)?.pageInfo;if(!pi?.hasNextPage)break;after=pi.endCursor}
+  await new Promise(r=>setTimeout(r,800));const key=x=>x.p+'|'+x.d+'|'+nm(x.t),all=posts().filter(x=>!x.man),W=new Set(all.filter(x=>!isB(x.id)).map(key)),del={};
+  for(const x of all)if(isB(x.id)&&x.p!=='tt'&&W.has(key(x)))(del[x.p+'-'+x.d.slice(0,7)]??={})[x.id]={__delete__:true};
+  for(const k in del)await merge('posts/'+k,{items:del[k]});
+  const upd={};for(const n of nodes){const p=BFK[n.channelService];if(!p)continue;const m={};for(const y of n.metrics||[])m[y.type]=y.value;const d=new Date(Date.parse(n.sentAt||n.dueAt)+7*36e5).toISOString().slice(0,10),x={p,d,t:cut(n.text),v:num(m.views),l:num(m.reactions),c:num(m.comments),s:num(m.shares)};if(p==='ig')x.sv=num(m.saves);if(p!=='tt'&&W.has(key(x)))continue;(upd[p+'-'+d.slice(0,7)]??={})[n.id]=x}
+  for(const k in upd)await merge('posts/'+k,{items:upd[k]});await merge('stats/sync',{org})}catch(x){throw{code:'tool_error',message:'buffer'}}};
  const jobs=[
  ['ig','angka harian',async()=>{const o={};for(const x of await q('instagram',['date','views','likes','comments','shares','saves']))o[x.date]={v:num(x.views),l:num(x.likes),c:num(x.comments),s:num(x.shares),sv:num(x.saves)};await merge('daily/ig',{d:o})}],
  ['ig','postingan',async()=>putPosts('ig',(await q('instagram',['date','media_id','media_caption','media_permalink','media_views','media_like_count','media_comments_count','media_saved','media_shares'])).map(x=>[x.media_id,{t:cut(x.media_caption),d:x.date,u:x.media_permalink||'',v:num(x.media_views),l:num(x.media_like_count),c:num(x.media_comments_count),s:num(x.media_shares),sv:num(x.media_saved)}]))],
@@ -275,10 +285,12 @@ $('sync').onclick=async()=>{if(busy)return;if(!db)return toast('Data belum tersa
  ['th','postingan',async()=>putPosts('th',(await q('threads',['date','post_id','post_text','post_permalink','post_views','post_likes','post_replies','post_reposts','post_quotes','post_shares'])).map(x=>[x.post_id,{t:cut(x.post_text),d:x.date,u:x.post_permalink||'',v:num(x.post_views),l:num(x.post_likes),c:num(x.post_replies),s:num(x.post_reposts)+num(x.post_quotes)+num(x.post_shares)}]))],
  ['th','followers',async()=>fol('th',(await q('threads',['profile_followers_count']))[0]?.profile_followers_count)],
  ['fb','postingan',async()=>putPosts('fb',(await q('facebook_organic',['date','post_id','post_message_oneline','permalink_url','post_views','post_video_views','post_reactions_total','post_comments_total','post_activity_by_action_type_share'])).map(x=>[x.post_id,{t:cut(x.post_message_oneline),d:x.date,u:x.permalink_url||'',v:Math.max(num(x.post_views),num(x.post_video_views)),l:num(x.post_reactions_total),c:num(x.post_comments_total),s:num(x.post_activity_by_action_type_share)}]))],
- ['fb','followers',async()=>fol('fb',(await q('facebook_organic',['page_follows']))[0]?.page_follows)]];
- let ok=0;for(const[k,n,f]of jobs){say(`Mengambil ${n} ${P[k]}…`);try{await f();ok++}catch(x){if(['nomcp','not_granted','consent_required','server_not_connected','server_not_found','needs_reauth','not_in_manifest','blocked_by_policy'].includes(x?.code))throw x;console.warn(k,n,x);bad.push(`${n} ${P[k]}`)}}
- if(ok)await merge('stats/sync',{at:Date.now(),note:bad.length?`Belum terambil: ${bad.join(', ')}. Coba lagi nanti.`:''});toast(ok?(bad.length?'Sebagian data diperbarui':'Data diperbarui'):'Tidak ada data yang terambil');busy=false;summary();if(!ok)say('Semua permintaan gagal. Kuota atau masa coba Windsor mungkin habis; data lama tetap aman.')
- }catch(x){busy=false;say(x?.code==='needs_reauth'?'Login Windsor kedaluwarsa. Sambungkan ulang di pengaturan konektor Claude.':x?.code==='nomcp'?'Tampilan ini tidak bisa memakai konektor. Buka halaman ini dari aplikasi Claude dengan akun Anda.':'Izin atau sambungan ke Windsor.ai belum tersedia. Izinkan saat diminta, lalu coba lagi.')}
+ ['fb','followers',async()=>fol('fb',(await q('facebook_organic',['page_follows']))[0]?.page_follows)],
+ ['','postingan TikTok, Instagram, Threads dari Buffer',bf]];
+ let ok=0,bfOk=false;for(const[k,n,f]of jobs){say(`Mengambil ${n}${k?' '+P[k]:''}…`);try{await f();ok++;if(!k)bfOk=true}catch(x){if(['nomcp','not_granted','consent_required','server_not_connected','server_not_found','needs_reauth','not_in_manifest','blocked_by_policy'].includes(x?.code))throw x;console.warn(k,n,x);bad.push(`${n}${k?' '+P[k]:''}`)}}
+ if(bfOk)for(let i=bad.length;i--;)if(/^postingan (Instagram|Threads)$/.test(bad[i]))bad.splice(i,1);
+ if(ok)await merge('stats/sync',{at:Date.now(),note:bad.length?`Belum terambil: ${bad.join(', ')}. Coba lagi nanti.`:''});toast(ok?(bad.length?'Sebagian data diperbarui':'Data diperbarui'):'Tidak ada data yang terambil');busy=false;summary();if(!ok)say('Semua permintaan gagal. Kuota Windsor atau sambungan Buffer mungkin bermasalah; data lama tetap aman.')
+ }catch(x){busy=false;say(x?.code==='needs_reauth'?'Login Windsor kedaluwarsa. Sambungkan ulang di pengaturan konektor Claude.':x?.code==='nomcp'?'Tampilan ini tidak bisa memakai konektor. Buka halaman ini dari aplikasi Claude dengan akun Anda.':'Izin atau sambungan ke Windsor.ai atau Buffer belum tersedia. Izinkan saat diminta, lalu coba lagi.')}
  $('sync').disabled=false};
 
 /* ---- saran AI ---- */
